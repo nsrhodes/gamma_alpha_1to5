@@ -13,11 +13,14 @@ from matplotlib import pyplot as plt
 import pandas as pd
 import statsmodels.formula.api as smf
 from statsmodels.stats.multitest import multipletests
+import statsmodels.api as sm
 import scipy.stats as stats
+from scipy.stats import chi2
+from scipy.spatial.distance import mahalanobis
 import seaborn as sns
 
 # Read masterlist
-masterlist = pd.read_excel('/d/mjt/9/projects/OPM-Analysis/OPM_gamma/demographics/opm_gamma_masterlist_20250415.xlsx',sheet_name=0)
+masterlist = pd.read_csv('/d/mjt/9/projects/OPM-Analysis/OPM_gamma/demographics/opm_gamma_masterlist_20250415.csv')
 masterlist = masterlist.loc[masterlist['including'] != 0].reset_index(drop=True)
 
 # Define parameters
@@ -51,6 +54,9 @@ tfr_list = []  # Store TFRs for averaging later
 num_trials = []
 tfr_data_list = [] # Store TFR raw data for second-level stats
 
+#
+results = []
+
 # Loop over subjects  
 for ss in range(n_subjects):  
     
@@ -75,9 +81,31 @@ for ss in range(n_subjects):
         epochs, picks="all", freqs=freqs, n_cycles=n_cycles, return_itc=False, average=False
     )
     
-    # Get TFR data shape: (n_channels, n_freqs, n_times, n_epochs)
+    # Get TFR data
     tfr_data = power.data
-    tfr_data = np.squeeze(tfr_data)
+    tfr_data = np.squeeze(tfr_data) # now shape [epochs, freqs, time]
+    
+    gamma_mask = (power.freqs >= 65) & (power.freqs <= 80)
+    baseline_mask = (power.times >= -0.5) & (power.times <= 0)
+    active_mask = (power.times >= 0.3) & (power.times <= 1.0)
+
+    bline = tfr_data[:, :, baseline_mask].mean(axis=2, keepdims=True)
+    percent_change = (tfr_data - bline) / bline * 100
+
+    gamma_response = (
+        percent_change[:, gamma_mask][:, :, active_mask]
+        .mean(axis=(1,2))
+        )
+
+    t, p = stats.ttest_1samp(gamma_response, 0)
+
+    results.append({
+        "subject": sub,
+        "n_trials": len(gamma_response),
+        "mean_gamma": gamma_response.mean(),
+        "t": t,
+        "p": p
+        })
     
     # === Convert TFR data to percent change relative to baseline ===
     baseline_idx = np.where((power.times >= baseline[0]) & (power.times <= baseline[1]))[0]  # Get baseline indices
@@ -88,7 +116,8 @@ for ss in range(n_subjects):
     
     del tfr_data
 
-
+results = pd.DataFrame(results)
+print((results["p"] >0.05).sum())
 #%% plot average TFRs
 
 %matplotlib qt
@@ -223,6 +252,7 @@ for idx, tfr in enumerate(tfr_data_list):
 age = masterlist['age']
 subID = masterlist['subject']
 sex = masterlist["sex"]=="F"
+hm = masterlist["HM"]
 
 # Make data frame
 data = []
@@ -240,8 +270,9 @@ results = {}
 z_values = []
 p_values = []
 coefs = []
-
-model_low = smf.mixedlm("Low_gamma ~ Age + Sex",df,groups=df["subID"])
+#Covarying for sex
+#model_low = smf.mixedlm("Low_gamma ~ Age + Sex",df,groups=df["subID"])
+model_low = smf.mixedlm("Low_gamma ~ Age",df,groups=df["subID"])
 result_low = model_low.fit()
 
 df["Pred_low"] = result_low.predict(df)
@@ -250,7 +281,8 @@ z_values.append(result_low.tvalues["Age"])
 p_values.append(result_low.pvalues["Age"])
 coefs.append(result_low.params["Age"])
 
-model_high = smf.mixedlm("High_gamma ~ Age + Sex",df,groups=df["subID"])
+#model_high = smf.mixedlm("High_gamma ~ Age + Sex",df,groups=df["subID"])
+model_high = smf.mixedlm("High_gamma ~ Age",df,groups=df["subID"])
 result_high = model_high.fit()
 z_values.append(result_high.tvalues["Age"])
 p_values.append(result_high.pvalues["Age"])
@@ -260,6 +292,39 @@ df["Pred_high"] = result_high.predict(df)
 
 
 #%% Plots
+
+def mixedlm_ci(result, x, alpha=0.05):
+    """
+    Calculate fitted values and 95% CI for the fixed-effects regression
+    line from a statsmodels MixedLM result.
+    """
+    x = np.asarray(x)
+    
+    # Fixed effects: intercept and Age
+    beta = result.fe_params.values
+    cov_beta = result.cov_params().loc[result.fe_params.index, result.fe_params.index].values
+    
+    # Design matrix
+    X = np.column_stack([np.ones(len(x)), x])
+    
+    # Predicted mean
+    y_pred = X @ beta
+    
+    # Standard error of predicted mean
+    se = np.sqrt(np.diag(X @ cov_beta @ X.T))
+    
+    # 95% CI
+    z = stats.norm.ppf(1 - alpha / 2)
+    lower = y_pred - z * se
+    upper = y_pred + z * se
+    
+    return y_pred, lower, upper
+
+# Age values over which to plot the regression
+age_grid = np.linspace(df["Age"].min(), df["Age"].max(), 200)
+pred_low, ci_low_lower, ci_low_upper = mixedlm_ci(
+    result_low, age_grid
+)
 
 # Set the style and color palette
 sns.set(style="white")
@@ -274,7 +339,10 @@ for _, subj_data in df.groupby("subID"):
              color=palette[0], alpha = 0.4, linewidth = 1)
 
 sns.scatterplot(data=df, x="Age", y="Low_gamma", ax=ax1, alpha=1.0, s=20, color=palette[0])
-sns.lineplot(data=df.sort_values("Age"), x="Age", y="Pred_low", ax=ax1, color=palette[0])
+#sns.lineplot(data=df.sort_values("Age"), x="Age", y="Pred_low", ax=ax1, color=palette[0])
+# Regression line + 95% CI
+ax1.plot(age_grid, pred_low, color=palette[0], linewidth=2)
+ax1.fill_between(age_grid,ci_low_lower,ci_low_upper,color=palette[0],alpha=0.2,linewidth=0)
 ax1.set_title("Low Gamma vs Age")
 ax1.set_xlabel("Age (years)")
 ax1.set_ylabel("Low Gamma (%)")
@@ -283,6 +351,10 @@ plt.tight_layout()
 plt.show()
 
 # --- Plot 2: Age vs High Gamma ---
+
+pred_high, ci_high_lower, ci_high_upper = mixedlm_ci(
+    result_high, age_grid
+)
 fig2, ax2 = plt.subplots(figsize=(3, 3))  # Square figure
 # Plot lines between repeated measures
 for _, subj_data in df.groupby("subID"):
@@ -291,7 +363,9 @@ for _, subj_data in df.groupby("subID"):
              color=palette[1], alpha = 0.4, linewidth = 1)
 
 sns.scatterplot(data=df, x="Age", y="High_gamma", ax=ax2, alpha=1.0, s=20, color=palette[1])
-sns.lineplot(data=df.sort_values("Age"), x="Age", y="Pred_high", ax=ax2, color=palette[1])
+#sns.lineplot(data=df.sort_values("Age"), x="Age", y="Pred_high", ax=ax2, color=palette[1])
+ax2.plot(age_grid, pred_high, color=palette[1], linewidth=2)
+ax2.fill_between(age_grid,ci_high_lower,ci_high_upper,color=palette[1],alpha=0.2,linewidth=0)
 ax2.set_title("High Gamma vs Age")
 ax2.set_xlabel("Age (years)")
 ax2.set_ylabel("High Gamma (%)")
@@ -299,4 +373,159 @@ ax2.set_ylim(-17,50)
 plt.tight_layout()
 plt.show()
 
+#%% Peak frequency with age
 
+# Get frequency axis
+freqs = power.freqs  # assuming shape [n_freqs]
+freqs_idx= np.concatenate((low_gamma_idx,high_gamma_idx))
+gamma_peak_freqs = []
+
+for inst in tfr_data_list:
+    # inst shape assumed: [n_freqs, n_times]
+    mean_power_spectrum = np.mean(inst[np.ix_(freqs_idx, time_idx)], axis=1)  # average across time
+    peak_idx = np.argmax(mean_power_spectrum)
+    peak_freq = freqs[freqs_idx[peak_idx]]
+    gamma_peak_freqs.append(peak_freq)
+
+# Create a dataframe for modeling
+df_gamma_peak = pd.DataFrame({
+    "subID": masterlist["subject"],
+    "Age": masterlist["age"],
+    "Peak_Frequency": gamma_peak_freqs,
+})
+
+model_gamma_peak = smf.mixedlm("Peak_Frequency ~ Age", df_gamma_peak, groups=df_gamma_peak["subID"])
+result_gamma_peak = model_gamma_peak.fit()
+df_gamma_peak["Pred_gammafreq"] = result_gamma_peak.predict(df_gamma_peak)
+pred_peak, ci_peak_lower, ci_peak_upper = mixedlm_ci(
+    result_gamma_peak, age_grid
+)
+
+# --- Plot 3: Age vs Peak Gamma Frequency ---
+fig3, ax3 = plt.subplots(figsize=(3, 3))  # Square figure
+# Plot lines between repeated measures
+for _, subj_data in df_gamma_peak.groupby("subID"):
+    subj_data_sorted = subj_data.sort_values("Age")
+    ax3.plot(subj_data_sorted["Age"], subj_data_sorted["Peak_Frequency"],
+             color=palette[4], alpha = 0.4, linewidth = 1)
+
+sns.scatterplot(data=df_gamma_peak, x="Age", y="Peak_Frequency", ax=ax3, alpha=1.0, s=20, color=palette[4])
+#sns.lineplot(data=df_gamma_peak.sort_values("Age"), x="Age", y="Pred_gammafreq", ax=ax3, color=palette[4])
+ax3.plot(age_grid, pred_peak, color=palette[4], linewidth=2)
+ax3.fill_between(age_grid,ci_peak_lower,ci_peak_upper,color=palette[4],alpha=0.2,linewidth=0)
+ax3.set_title("Peak gamma frequency vs Age")
+ax3.set_xlabel("Age (years)")
+ax3.set_ylabel("Peak Gamma Frequency (Hz)")
+ax3.set_ylim(20,85)
+plt.tight_layout()
+plt.show()
+
+#%% NO. scans per subject and age distribution histogram
+
+# Number of scans for each subject
+scans_per_subject = df.groupby("subID").size()
+
+# Number of subjects with 1 scan, 2 scans, 3 scans, etc.
+scan_distribution = scans_per_subject.value_counts().sort_index()
+
+print(scan_distribution)
+
+ages = df["Age"].dropna()
+
+plt.figure(figsize=(8, 5))
+
+plt.hist(
+    ages,
+    bins=np.arange(np.floor(ages.min()), np.ceil(ages.max()) + 0.5, 0.5),
+    edgecolor="black",
+    linewidth=0.7,
+    alpha=0.8
+)
+
+# Mean age
+plt.axvline(
+    ages.mean(),
+    linestyle="--",
+    linewidth=2,
+    label=f"Mean = {ages.mean():.2f} years"
+)
+
+# Remove top and right sides of plot box
+ax = plt.gca()
+ax.spines["top"].set_visible(False)
+ax.spines["right"].set_visible(False)
+
+plt.xlabel("Age (years)", fontsize=12)
+plt.ylabel("Number of sessions", fontsize=12)
+#plt.title("Age distribution across all sessions", fontsize=14)
+
+plt.legend(frameon=False)
+plt.tight_layout()
+plt.show()
+
+
+#%% Test for outliers
+
+def mahalanobis_outliers(df, variables, alpha=0.001):
+    
+    df_out = df.copy()
+    X = df_out[variables].dropna()
+
+    # Mean and covariance matrix
+    mean = X.mean().values
+    cov = np.cov(X.values, rowvar=False)
+
+    # Inverse covariance matrix
+    cov_inv = np.linalg.inv(cov)
+
+    # Mahalanobis distance
+    distances = []
+
+    for x in X.values:
+        diff = x - mean
+        distance = np.sqrt(diff @ cov_inv @ diff.T)
+        distances.append(distance)
+
+    df_out.loc[X.index, "Mahalanobis"] = distances
+
+    # Chi-square threshold
+    cutoff = np.sqrt(chi2.ppf(1 - alpha, df=len(variables)))
+
+    df_out.loc[X.index, "Mahalanobis_outlier"] = (
+        df_out.loc[X.index, "Mahalanobis"] > cutoff
+    )
+
+    return df_out, cutoff
+
+# Low gamma
+df_low_outliers, cutoff_low = mahalanobis_outliers(
+    df,
+    ["Age", "Low_gamma"],
+    alpha=0.001
+)
+
+# High gamma
+df_high_outliers, cutoff_high = mahalanobis_outliers(
+    df,
+    ["Age", "High_gamma"],
+    alpha=0.001
+)
+
+print("Low gamma cutoff:", cutoff_low)
+print("High gamma cutoff:", cutoff_high)
+
+print("\nLow gamma potential outliers:")
+print(
+    df_low_outliers.loc[
+        df_low_outliers["Mahalanobis_outlier"],
+        ["subID", "Age", "Low_gamma", "Mahalanobis"]
+    ]
+)
+
+print("\nHigh gamma potential outliers:")
+print(
+    df_high_outliers.loc[
+        df_high_outliers["Mahalanobis_outlier"],
+        ["subID", "Age", "High_gamma", "Mahalanobis"]
+    ]
+)

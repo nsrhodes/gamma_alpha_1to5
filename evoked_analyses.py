@@ -82,6 +82,8 @@ for ss in range(n_subjects):
     mean_baseline = np.mean(np.squeeze(baseline_power),axis=0)
     tfr_data = ((np.mean(tfr_data,axis=0) - mean_baseline[:,np.newaxis]) / mean_baseline[:,np.newaxis]) * 100  # Compute percent change or use log: np.log(np.mean(tfr_data,axis=0) / mean_baseline[:,np.newaxis])#
     tfr_data_list.append(tfr_data)
+    
+age_groups = masterlist['age_bin'].value_counts().sort_index()
 
 
 
@@ -100,11 +102,11 @@ def align_polarity(evoked, tmin=0.08, tmax=0.12):
         evoked.data *= -1
     return evoked
 
-plt.figure()
-
-
+fig1,ax1 = plt.subplots(figsize=(8,5))
+fig2,ax2 = plt.subplots(figsize=(8,5))
 latencies = []
 amplitudes = []
+evoked_list_all = []
 for j, b in enumerate(range(1, 6)):  # 1,2,3,4,5 year olds
     evoked_list = []
     for i in masterlist.index[masterlist["age"].between(b, b+1)]:
@@ -124,17 +126,20 @@ for j, b in enumerate(range(1, 6)):  # 1,2,3,4,5 year olds
         # z-scored response
         z_ts = (ts - mu) / sigma
         evoked_list.append(z_ts)
+        evoked_list_all.append(z_ts)
         # find negative peak latency in a post-stimulus window
         tmin, tmax = 0.08, 0.15  # adjust to your expected response window
         idx = evoked.time_as_index([tmin, tmax])
         seg = z_ts[idx[0]:idx[1]]
         seg_times = evoked.times[idx[0]:idx[1]]
 
-        pos_peak_idx = np.argmax(seg)  # most negative value
+        pos_peak_idx = np.argmax(seg)  # most positive value
         amplitudes.append(seg[pos_peak_idx])
         pos_peak_latency = seg_times[pos_peak_idx]
 
         latencies.append(pos_peak_latency)
+        
+        ax2.plot(evoked.times, z_ts, color='gray', alpha=0.4,linewidth=0.8)
 
     if len(evoked_list) == 0:
         continue  # skip empty bins
@@ -146,27 +151,44 @@ for j, b in enumerate(range(1, 6)):  # 1,2,3,4,5 year olds
     times = evoked.times
 
     # plot with shaded error bar
-    plt.plot(times, mean_response, color=matlab_colors[j], label=f"{b}-year-olds")
-    plt.fill_between(times, mean_response - sem_response, mean_response + sem_response,
+    ax1.plot(times, mean_response, color=matlab_colors[j], label=f"{b}-year-olds (n = {age_groups[b]})")
+    ax1.fill_between(times, mean_response - sem_response, mean_response + sem_response,
                      color = matlab_colors[j], alpha=0.2)
+    
+data = np.stack(evoked_list_all)
+ax2.plot(times, data.mean(axis=0), color='black', label=f"{b}-year-olds (n = {age_groups[b]})")
 
-plt.axvspan(0,1,color="gray",alpha=0.1,label="Stimulus")
-plt.grid(False)
-plt.xlim(-1, 1.5)
-plt.xlabel("Time (s)")
-plt.ylabel("Z-score")
+
+ax1.axvspan(0,1,color="gray",alpha=0.1,label="Stimulus")
+ax1.grid(False)
+ax1.set_xlim(-1, 1.5)
+ax1.set_xlabel("Time (s)")
+ax1.set_ylabel("Z-score")
 #plt.title("Evoked Responses by Age Bin (1–5 yrs, polarity aligned, z-scored)")
 #plt.legend()
 #plt.box(None)
 # Hide the right and top spines
-ax = plt.gca()
-ax.spines[['right', 'top']].set_visible(False)
-plt.tight_layout()
+ax1.spines[['right', 'top']].set_visible(False)
+fig1.tight_layout()
+
+ax2.axvspan(0,1,color="gray",alpha=0.1,label="Stimulus")
+ax2.grid(False)
+ax2.set_xlim(-1, 1.5)
+ax2.set_xlabel("Time (s)")
+ax2.set_ylabel("Z-score")
+#plt.title("Evoked Responses by Age Bin (1–5 yrs, polarity aligned, z-scored)")
+#plt.legend()
+#plt.box(None)
+# Hide the right and top spines
+ax2.spines[['right', 'top']].set_visible(False)
+fig2.tight_layout()
+
 plt.show()
 
 
 
-#%% Mixed effect model on low gamma/high gamma envelopes
+#%% Mixed effect model on amplitude or latency
+# change in line 200 to test amplitude or latency
 
  
 age = masterlist['age']
